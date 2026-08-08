@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Fish Pond IoT Dashboard</title>
+<script src="https://unpkg.com/mqtt@5/dist/mqtt.min.js"></script>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:system-ui,sans-serif;background:#f5f5f0;color:#1a1a18;min-height:100vh}
+  .dash{padding:1.25rem;max-width:1100px;margin:0 auto}
+  .topbar{display:flex;align-items:center;justify-content:space-between;margin-bottom:1.25rem;flex-wrap:wrap;gap:10px}
+  .topbar-left{display:flex;align-items:center;gap:10px}
+  .topbar h1{font-size:16px;font-weight:500}
+  .status-dot{width:8px;height:8px;border-radius:50%;background:#E24B4A}
+  .topbar-right{display:flex;align-items:center;gap:8px}
+  .species-pill{display:flex;align-items:center;gap:6px;padding:5px 10px;border-radius:8px;border:0.5px solid #ccc;font-size:13px;background:#fff;cursor:pointer}
+  .species-pill select{border:none;background:transparent;font-size:13px;color:#1a1a18;cursor:pointer;outline:none}
+  .section-label{font-size:11px;font-weight:500;color:#888;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:8px;margin-top:1rem}
+  .metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:0.5rem}
+  .metric-card{background:#f0f0eb;border-radius:12px;padding:14px 16px;border:0.5px solid #ddd}
+  .metric-card.danger{border-color:#f09595;background:#fcebeb}
+  .metric-card.ok{border-color:#C0DD97;background:#eaf3de}
+  .metric-label{font-size:11px;color:#888;margin-bottom:6px}
+  .metric-value{font-size:24px;font-weight:500;line-height:1}
+  .metric-unit{font-size:12px;font-weight:400;color:#666;margin-left:2px}
+  .metric-status{font-size:11px;margin-top:6px}
+  .metric-status.ok{color:#3B6D11}
+  .metric-status.bad{color:#A32D2D}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:0.5rem}
+  .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:0.5rem}
+  .card{background:#fff;border-radius:12px;border:0.5px solid #ddd;padding:14px 16px}
+  .card-title{font-size:13px;font-weight:500;margin-bottom:10px;display:flex;align-items:center;gap:6px;color:#1a1a18}
+  .control-row{display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:0.5px solid #eee}
+  .control-row:last-child{border-bottom:none;padding-bottom:0}
+  .control-label{font-size:13px}
+  .control-sub{font-size:11px;color:#888;margin-top:2px}
+  .toggle{width:36px;height:20px;border-radius:10px;position:relative;cursor:pointer;border:none;transition:background 0.2s,opacity 0.2s}
+  .toggle.on{background:#1D9E75}
+  .toggle.off{background:#ccc}
+  .toggle::after{content:'';position:absolute;width:14px;height:14px;border-radius:50%;background:#fff;top:3px;transition:left 0.2s}
+  .toggle.on::after{left:19px}
+  .toggle.off::after{left:3px}
+  .feed-btn{padding:5px 12px;border-radius:8px;border:0.5px solid #378ADD;background:#e6f1fb;color:#185FA5;font-size:12px;cursor:pointer}
+  .species-info{display:flex;gap:10px;margin-top:8px;flex-wrap:wrap}
+  .species-param{flex:1;min-width:80px;background:#f5f5f0;border-radius:8px;padding:8px;text-align:center}
+  .species-param .val{font-size:12px;font-weight:500}
+  .species-param .lbl{font-size:10px;color:#888;margin-top:2px}
+  .text-muted{color:#888;font-size:12px}
+  @media(max-width:800px){
+    .metrics{grid-template-columns:1fr 1fr}
+    .grid2{grid-template-columns:1fr}
+    .grid3{grid-template-columns:1fr}
+  }
+</style>
+</head>
+<body>
+<div class="dash">
+
+  <div class="topbar">
+    <div class="topbar-left">
+      <div class="status-dot" id="statusDot"></div>
+      <h1>Pond monitor</h1>
+      <span class="text-muted" id="connText">Not connected</span>
+      <span class="text-muted" id="lastUpdated"></span>
+    </div>
+    <div class="topbar-right">
+      <div class="species-pill">
+        <span>Species</span>
+        <select id="speciesSelect" onchange="updateSpecies(this.value)">
+          <option value="tilapia">Tilapia</option>
+          <option value="catfish">Catfish</option>
+          <option value="carp">Carp</option>
+          <option value="bangus">Bangus (Milkfish)</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <!-- LIVE SENSORS -->
+  <div class="section-label">Live water quality</div>
+  <div class="metrics">
+    <div class="metric-card" id="phCard">
+      <div class="metric-label">pH level</div>
+      <div><span class="metric-value" id="phVal">--</span><span class="metric-unit">pH</span></div>
+      <div class="metric-status" id="phStatus">Waiting for data</div>
+    </div>
+    <div class="metric-card" id="tempCard">
+      <div class="metric-label">Temperature</div>
+      <div><span class="metric-value" id="tempVal">--</span><span class="metric-unit">°C</span></div>
+      <div class="metric-status" id="tempStatus">Waiting for data</div>
+    </div>
+    <div class="metric-card" id="turbCard">
+      <div class="metric-label">Turbidity</div>
+      <div><span class="metric-value" id="turbVal">--</span><span class="metric-unit">NTU</span></div>
+      <div class="metric-status" id="turbStatus">Waiting for data</div>
+    </div>
+    <div class="metric-card" id="tdsCard">
+      <div class="metric-label">TDS</div>
+      <div><span class="metric-value" id="tdsVal">--</span><span class="metric-unit">ppm</span></div>
+      <div class="metric-status" id="tdsStatus">Waiting for data</div>
+    </div>
+  </div>
+
+  <!-- CONTROLS -->
+  <div class="section-label">Controls</div>
+  <div class="grid3">
+    <div class="card">
+      <div class="card-title">Pump — Out (drain)</div>
+      <div class="control-row">
+        <div><div class="control-label">Mode</div><div class="control-sub" id="pumpOutModeSub">Auto</div></div>
+        <button class="toggle on" id="pumpOutModeToggle" onclick="toggleMode('pumpOut')"></button>
+      </div>
+      <div class="control-row">
+        <div><div class="control-label">State</div><div class="control-sub" id="pumpOutSub">--</div></div>
+        <button class="toggle off" id="pumpOutToggle" onclick="toggleManual('pumpOut')"></button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Pump — In (refill)</div>
+      <div class="control-row">
+        <div><div class="control-label">Mode</div><div class="control-sub" id="pumpInModeSub">Auto</div></div>
+        <button class="toggle on" id="pumpInModeToggle" onclick="toggleMode('pumpIn')"></button>
+      </div>
+      <div class="control-row">
+        <div><div class="control-label">State</div><div class="control-sub" id="pumpInSub">--</div></div>
+        <button class="toggle off" id="pumpInToggle" onclick="toggleManual('pumpIn')"></button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Aerator</div>
+      <div class="control-row">
+        <div><div class="control-label">Mode</div><div class="control-sub" id="aerModeSub">Auto</div></div>
+        <button class="toggle on" id="aerModeToggle" onclick="toggleMode('aer')"></button>
+      </div>
+      <div class="control-row">
+        <div><div class="control-label">State</div><div class="control-sub" id="aerSub">--</div></div>
+        <button class="toggle off" id="aerToggle" onclick="toggleManual('aer')"></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <div class="card-title">Auto feeder</div>
+      <div class="control-row">
+        <div><div class="control-label">Scheduled feeding</div><div class="control-sub">06:00 / 12:00 / 17:00</div></div>
+        <button class="toggle off" id="feederToggle" onclick="toggleControl('autoFeed')"></button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Dispense now</div>
+      <p class="text-muted" style="margin-bottom:10px">Sends a one-off feed command regardless of schedule.</p>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button class="feed-btn" onclick="manualFeed()">Feed now</button>
+        <span class="text-muted" id="feedNowStatus"></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- SPECIES THRESHOLDS -->
+  <div class="section-label">Fish species thresholds — <span id="speciesName" style="color:#185FA5">Tilapia</span></div>
+  <div class="card">
+    <div class="species-info" id="speciesInfo">
+      <div class="species-param"><div class="val"></div><div class="lbl">Safe pH</div></div>
+      <div class="species-param"><div class="val"></div><div class="lbl">Temp range</div></div>
+      <div class="species-param"><div class="val"></div><div class="lbl">Max turbidity</div></div>
+      <div class="species-param"><div class="val"></div><div class="lbl">Max TDS</div></div>
+      <div class="species-param"><div class="val"></div><div class="lbl">Feed schedule</div></div>
+    </div>
+    <p class="text-muted" style="margin-top:8px">Changing species sends updated thresholds to the Arduino.</p>
+  </div>
+
+</div>
+
+<script>
+// ---------- SPECIES THRESHOLD DATA ----------
+const speciesData = {
+  tilapia: {phMin:6.5, phMax:8.5, tempMin:25, tempMax:30, turbMax:10, tdsMax:500, feed:'3x daily'},
+  catfish: {phMin:6.5, phMax:8.0, tempMin:22, tempMax:28, turbMax:15, tdsMax:600, feed:'2x daily'},
+  carp:    {phMin:7.0, phMax:8.5, tempMin:20, tempMax:27, turbMax:8,  tdsMax:400, feed:'3x daily'},
+  bangus:  {phMin:7.0, phMax:8.5, tempMin:26, tempMax:32, turbMax:12, tdsMax:800, feed:'2x daily'},
+};
+const speciesNames = {tilapia:'Tilapia', catfish:'Catfish', carp:'Carp', bangus:'Bangus (Milkfish)'};
+let currentThresholds = speciesData.tilapia;
+let lastSensorData = null;
+
+function renderSpeciesInfo(val) {
+  const d = speciesData[val];
+  document.getElementById('speciesName').textContent = speciesNames[val];
+  const info = document.getElementById('speciesInfo');
+  info.children[0].querySelector('.val').textContent = `${d.phMin}–${d.phMax}`;
+  info.children[1].querySelector('.val').textContent = `${d.tempMin}–${d.tempMax}°C`;
+  info.children[2].querySelector('.val').textContent = `<${d.turbMax} NTU`;
+  info.children[3].querySelector('.val').textContent = `<${d.tdsMax} ppm`;
+  info.children[4].querySelector('.val').textContent = d.feed;
+}
+
+function updateSpecies(val) {
+  currentThresholds = speciesData[val];
+  renderSpeciesInfo(val);
+  publishCommand({
+    phMin: currentThresholds.phMin,
+    phMax: currentThresholds.phMax,
+    tempMin: currentThresholds.tempMin,
+    tempMax: currentThresholds.tempMax,
+    turbMax: currentThresholds.turbMax,
+    tdsMax: currentThresholds.tdsMax,
+  });
+  if (lastSensorData) updateSensorDisplay(lastSensorData);
+}
+renderSpeciesInfo('tilapia');
+
+// ---------- MQTT CONNECTION — HiveMQ Cloud, auto-connects on page load ----------
+const HIVEMQ_HOST = "c7786d90ed944f91b27cfa2ad6282ba0.s1.eu.hivemq.cloud";
+const HIVEMQ_PORT = 8884; // WebSocket TLS port
+const HIVEMQ_USER = "kurasa";
+const HIVEMQ_PASS = "12345678"; // the one you set in Access Management
+
+let client = null;
+
+function connectMQTT() {
+  const url = `wss://${HIVEMQ_HOST}:${HIVEMQ_PORT}/mqtt`;
+  setConnStatus(false, 'Connecting...');
+
+  client = mqtt.connect(url, {
+    username: HIVEMQ_USER,
+    password: HIVEMQ_PASS,
+    clientId: 'dashboard_' + Math.random().toString(16).slice(2),
+    protocolVersion: 4,
+    reconnectPeriod: 4000,
+    connectTimeout: 8000,
+  });
+
+  client.on('connect', () => {
+    setConnStatus(true, 'Connected');
+    client.subscribe('pond/sensors');
+    client.subscribe('pond/status');
+  });
+  client.on('reconnect', () => setConnStatus(false, 'Reconnecting...'));
+  client.on('close', () => setConnStatus(false, 'Disconnected'));
+  client.on('error', (err) => setConnStatus(false, 'Error: ' + err.message));
+
+  client.on('message', (topic, payload) => {
+    if (topic === 'pond/sensors') {
+      try {
+        const data = JSON.parse(payload.toString());
+        lastSensorData = data;
+        updateSensorDisplay(data);
+        syncControlsFromDevice(data);
+        document.getElementById('lastUpdated').textContent =
+          '· updated ' + new Date().toLocaleTimeString();
+      } catch (e) {
+        console.error('Bad JSON from pond/sensors', e);
+      }
+    }
+  });
+}
+
+function setConnStatus(connected, msg) {
+  document.getElementById('statusDot').style.background = connected ? '#1D9E75' : '#E24B4A';
+  document.getElementById('connText').textContent = msg;
+}
+
+function publishCommand(cmd) {
+  if (client && client.connected) {
+    client.publish('pond/control', JSON.stringify(cmd));
+  } else {
+    document.getElementById('connText').textContent = 'Not connected — command not sent';
+  }
+}
+
+// ---------- SENSOR DISPLAY ----------
+function classify(value, min, max) {
+  if (min !== undefined && value < min) return 'bad';
+  if (max !== undefined && value > max) return 'bad';
+  return 'ok';
+}
+
+function setMetric(id, value, statusClass, statusText) {
+  document.getElementById(id + 'Val').textContent = (typeof value === 'number') ? value.toFixed(1) : value;
+  const card = document.getElementById(id + 'Card');
+  card.classList.remove('ok', 'danger');
+  card.classList.add(statusClass === 'bad' ? 'danger' : 'ok');
+  const statusEl = document.getElementById(id + 'Status');
+  statusEl.className = 'metric-status ' + (statusClass === 'bad' ? 'bad' : 'ok');
+  statusEl.textContent = statusText;
+}
+
+function updateSensorDisplay(data) {
+  const t = currentThresholds;
+
+  if (typeof data.ph === 'number') {
+    const s = classify(data.ph, t.phMin, t.phMax);
+    setMetric('ph', data.ph, s, s === 'bad' ? 'Outside safe range' : 'Normal');
+  }
+  if (typeof data.temp === 'number') {
+    const s = classify(data.temp, t.tempMin, t.tempMax);
+    setMetric('temp', data.temp, s, s === 'bad' ? 'Outside safe range' : 'Normal');
+  }
+  if (typeof data.turb === 'number') {
+    const s = classify(data.turb, undefined, t.turbMax);
+    setMetric('turb', data.turb, s, s === 'bad' ? 'Too turbid' : 'Clear');
+  }
+  if (typeof data.tds === 'number') {
+    const s = classify(data.tds, undefined, t.tdsMax);
+    setMetric('tds', data.tds, s, s === 'bad' ? 'Above safe range' : 'Normal');
+  }
+}
+
+// ---------- CONTROLS: mode (auto/manual) + state (on/off) per relay ----------
+const cmdKey  = { pumpOut: 'pumpOut', pumpIn: 'pumpIn', aer: 'aer' };
+const autoKey = { pumpOut: 'autoPumpOut', pumpIn: 'autoPumpIn', aer: 'autoAer' };
+let controlMode  = { pumpOut: true, pumpIn: true, aer: true }; // true = auto
+let controlState = { pumpOut: false, pumpIn: false, aer: false };
+
+function toggleMode(key) {
+  controlMode[key] = !controlMode[key];
+  publishCommand({ [autoKey[key]]: controlMode[key] });
+  renderControl(key);
+}
+
+function toggleManual(key) {
+  if (controlMode[key]) return; // in Auto mode, device decides — ignore clicks
+  controlState[key] = !controlState[key];
+  publishCommand({ [cmdKey[key]]: controlState[key] ? 'ON' : 'OFF' });
+  renderControl(key);
+}
+
+function renderControl(key) {
+  const modeBtn  = document.getElementById(key + 'ModeToggle');
+  const modeSub  = document.getElementById(key + 'ModeSub');
+  const stateBtn = document.getElementById(key + 'Toggle');
+  const stateSub = document.getElementById(key + 'Sub');
+
+  modeBtn.classList.toggle('on', controlMode[key]);
+  modeBtn.classList.toggle('off', !controlMode[key]);
+  modeSub.textContent = controlMode[key] ? 'Auto' : 'Manual';
+
+  stateBtn.classList.toggle('on', controlState[key]);
+  stateBtn.classList.toggle('off', !controlState[key]);
+  stateBtn.style.opacity = controlMode[key] ? '0.5' : '1';
+  stateSub.textContent = controlMode[key]
+    ? (controlState[key] ? 'Running (auto)' : 'Idle (auto)')
+    : (controlState[key] ? 'On (manual)' : 'Off (manual)');
+}
+
+function syncControlsFromDevice(data) {
+  if (typeof data.pumpOut === 'boolean')     controlState.pumpOut = data.pumpOut;
+  if (typeof data.pumpIn === 'boolean')      controlState.pumpIn  = data.pumpIn;
+  if (typeof data.aer === 'boolean')         controlState.aer     = data.aer;
+  if (typeof data.autoPumpOut === 'boolean') controlMode.pumpOut  = data.autoPumpOut;
+  if (typeof data.autoPumpIn === 'boolean')  controlMode.pumpIn   = data.autoPumpIn;
+  if (typeof data.autoAer === 'boolean')     controlMode.aer      = data.autoAer;
+  if (typeof data.feed === 'boolean') setToggleUI('feederToggle', data.feed);
+
+  renderControl('pumpOut');
+  renderControl('pumpIn');
+  renderControl('aer');
+}
+
+function setToggleUI(id, on) {
+  const btn = document.getElementById(id);
+  btn.classList.toggle('on', on);
+  btn.classList.toggle('off', !on);
+}
+
+function toggleControl(key) {
+  // only autoFeed uses this simple direct path
+  const btn = document.getElementById('feederToggle');
+  const newState = !btn.classList.contains('on');
+  setToggleUI('feederToggle', newState);
+  publishCommand({ autoFeed: newState });
+}
+
+function manualFeed() {
+  const s = document.getElementById('feedNowStatus');
+  publishCommand({feed: 'NOW'});
+  s.textContent = 'Command sent...';
+  s.style.color = '#185FA5';
+  setTimeout(() => {
+    s.textContent = 'Feed command sent';
+    s.style.color = '#3B6D11';
+    setTimeout(() => { s.textContent = ''; }, 3000);
+  }, 800);
+}
+
+// initial render + auto-connect
+renderControl('pumpOut');
+renderControl('pumpIn');
+renderControl('aer');
+connectMQTT();
+</script>
+</body>
+</html>
